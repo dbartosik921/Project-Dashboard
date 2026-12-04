@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#f5f4f0" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1a1a19" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Projects">
+<title>Projects</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/" aria-label="All projects">
+    <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="2" width="28" height="28" rx="7" fill="#0F6E56"/><rect x="8" y="8" width="5" height="16" rx="1.5" fill="#fff"/><rect x="15" y="8" width="5" height="11" rx="1.5" fill="#fff" opacity=".8"/><rect x="22" y="8" width="3" height="7" rx="1.5" fill="#fff" opacity=".6"/></svg>
+    <span>Projects</span>
+  </a>
+  <div class="top-actions">
+    <button class="btn pri" id="quickBtn" type="button" title="Quick add (N)"><span aria-hidden="true">+</span> <span class="hide-sm">Quick add</span><kbd class="hide-sm">N</kbd></button>
+    <div class="menu-wrap">
+      <button class="btn icon" id="menuBtn" type="button" aria-label="Menu" aria-haspopup="true" aria-expanded="false">⋯</button>
+      <div class="menu" id="menu" hidden>
+        <button type="button" data-act="archived">Archived projects</button>
+        <button type="button" data-act="password">Change password</button>
+        <button type="button" data-act="signout">Sign out</button>
+      </div>
+    </div>
+  </div>
+</header>
+<main id="app" aria-live="polite"></main>
+<div id="toast" role="status"></div>
+<script src="/vendor/Sortable.min.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
