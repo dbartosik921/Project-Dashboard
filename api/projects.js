@@ -6,6 +6,8 @@ const LIST_SQL = `
     count(i.id) filter (where not i.archived)::int as total,
     count(i.id) filter (where not i.archived and i.status = 'done')::int as done,
     count(i.id) filter (where not i.archived and i.status = 'ideas')::int as ideas_col,
+    count(i.id) filter (where not i.archived and i.status = 'planned')::int as planned_col,
+    count(i.id) filter (where not i.archived and i.status = 'in_progress')::int as doing_col,
     count(i.id) filter (where not i.archived and i.status <> 'done' and i.type = 'idea')::int as open_ideas,
     count(i.id) filter (where not i.archived and i.status <> 'done' and i.type = 'feature')::int as open_features,
     count(i.id) filter (where not i.archived and i.status <> 'done' and i.type = 'task')::int as open_tasks,
@@ -16,11 +18,45 @@ const LIST_SQL = `
   group by p.id
   order by p.pinned desc, last_active desc nulls last`;
 
+// Items and activity that belong to the inbox or to a project that isn't archived.
+const LIVE = `(i.project_id is null or exists (select 1 from pm_projects lp where lp.id = i.project_id and not lp.archived))`;
+
+const TOTALS_SQL = `
+  select
+    count(*) filter (where i.status <> 'done')::int as open,
+    count(*) filter (where i.status = 'in_progress')::int as doing,
+    count(*) filter (where i.status = 'in_progress' and i.priority = 'high')::int as doing_high,
+    count(*) filter (where i.status = 'done' and i.completed_at >= now() - interval '7 days')::int as done_week,
+    count(*) filter (where i.status = 'done' and i.completed_at >= now() - interval '14 days'
+                     and i.completed_at < now() - interval '7 days')::int as done_prev_week
+  from pm_items i where not i.archived and ${LIVE}`;
+
+const PRIORITY_SQL = `
+  select i.*, coalesce((
+    select json_agg(json_build_object('id', c.id, 'text', c.text, 'done', c.done, 'position', c.position) order by c.position)
+    from pm_checklist c where c.item_id = i.id), '[]'::json) as checklist
+  from pm_items i
+  where not i.archived and i.status <> 'done' and i.priority = 'high' and ${LIVE}
+  order by (i.status = 'in_progress') desc, i.updated_at desc
+  limit 6`;
+
+const ACTIVITY_SQL = `
+  select a.id, a.action, a.detail, a.at, a.project_id, a.item_id,
+    i.title as item_title, p.name as project_name
+  from pm_activity a
+  left join pm_items i on i.id = a.item_id
+  left join pm_projects p on p.id = a.project_id
+  order by a.at desc
+  limit 8`;
+
 export default route({
   async GET() {
     const projects = await q(LIST_SQL);
-    const [inbox] = await q(`select count(*)::int as n from pm_items where project_id is null and not archived and status <> 'done'`);
-    return { projects, inbox: inbox.n };
+    const [[inbox], [totals], priority, activity] = await Promise.all([
+      q(`select count(*)::int as n from pm_items where project_id is null and not archived and status <> 'done'`),
+      q(TOTALS_SQL), q(PRIORITY_SQL), q(ACTIVITY_SQL),
+    ]);
+    return { projects, inbox: inbox.n, overview: { totals, priority, activity } };
   },
 
   async POST({ body }) {

@@ -159,7 +159,7 @@
   // ---------------- data ----------------
   async function loadProjects() {
     const r = await get('/api/projects');
-    S.projects = r.projects; S.inbox = r.inbox; S.loadedProjects = true;
+    S.projects = r.projects; S.inbox = r.inbox; S.ov = r.overview; S.loadedProjects = true;
   }
   async function loadItems(pid, archived = false) {
     const r = await get(`/api/items?project=${encodeURIComponent(pid)}${archived ? '&archived=1' : ''}`);
@@ -180,7 +180,7 @@
     if (a === 'archived') return { name: 'archived' };
     return { name: 'home' };
   }
-  window.addEventListener('hashchange', () => { S.search = ''; S.typeFilter = ''; S.showAllDone = false; render(); });
+  window.addEventListener('hashchange', () => { S.search = ''; S.typeFilter = ''; S.showAllDone = false; setDrawer(false); render(); });
 
   let renderSeq = 0;
   async function render() {
@@ -197,6 +197,7 @@
       $('#retry').onclick = render; return;
     }
     if (seq !== renderSeq) return;
+    updateSide();
     if (r.name === 'home') renderHome();
     else if (r.name === 'archived') renderArchived();
     else if (r.name === 'inbox') renderInbox();
@@ -206,53 +207,144 @@
       renderProject(p, r.archived);
     }
   }
-  const rerender = () => { const r = route(); if (r.name === 'project') { const p = projectById(r.id); p && renderProject(p, r.archived); } else if (r.name === 'inbox') renderInbox(); else renderHome(); };
+  const rerender = () => { const r = route(); if (r.name === 'project') { const p = projectById(r.id); p && renderProject(p, r.archived); } else if (r.name === 'inbox') renderInbox(); else render(); };
 
-  // ---------------- home ----------------
-  function tagCounts(p) {
-    const t = [];
-    if (p.open_ideas) t.push(`<span class="tag idea">${p.open_ideas} idea${p.open_ideas > 1 ? 's' : ''}</span>`);
-    if (p.open_features) t.push(`<span class="tag feature">${p.open_features} feature${p.open_features > 1 ? 's' : ''}</span>`);
-    if (p.open_tasks) t.push(`<span class="tag task">${p.open_tasks} task${p.open_tasks > 1 ? 's' : ''}</span>`);
-    if (p.open_bugs) t.push(`<span class="tag bug">${p.open_bugs} bug${p.open_bugs > 1 ? 's' : ''}</span>`);
-    return t.join('');
+  // ---------------- overview ----------------
+  const DAY = 86400000;
+  // Active: touched in the last 3 days. Quiet: within 2 weeks. Stalled: older. Planning: nothing beyond ideas yet.
+  function health(p) {
+    const tracked = p.planned_col + p.doing_col + p.done;
+    if (!tracked) return { key: 'planning', label: 'Planning' };
+    const age = p.last_active ? Date.now() - new Date(p.last_active).getTime() : Infinity;
+    if (age <= 3 * DAY) return { key: 'active', label: 'Active' };
+    if (age <= 14 * DAY) return { key: 'quiet', label: 'Quiet' };
+    return { key: 'stalled', label: 'Stalled' };
   }
-  function tile(p) {
-    const tracked = p.total - p.ideas_col;
-    const pct = tracked > 0 ? Math.round((p.done / tracked) * 100) : 0;
+  const dotHtml = p => `<span class="pdot" style="--pc:${p ? (COLORS[p.color] || COLORS.teal) : 'var(--faint)'}" aria-hidden="true"></span>`;
+
+  function splitBar(p) {
+    const segs = [['ideas', p.ideas_col], ['planned', p.planned_col], ['doing', p.doing_col], ['done', p.done]];
+    const total = segs.reduce((a, [, n]) => a + n, 0);
+    const label = `${p.ideas_col} ideas, ${p.planned_col} planned, ${p.doing_col} in progress, ${p.done} done`;
+    return `<div class="split" role="img" aria-label="${label}" title="${label}">${total ? segs.filter(([, n]) => n).map(([k, n]) => `<i class="s-${k}" style="flex:${n}"></i>`).join('') : ''}</div>`;
+  }
+
+  function projectRow(p) {
+    const h = health(p);
+    const tracked = p.planned_col + p.doing_col + p.done;
+    const pct = tracked ? Math.round(p.done / tracked * 100) + '%' : '—';
     const open = p.total - p.done;
-    return `<a class="tile" href="#/p/${encodeURIComponent(p.id)}" style="--pc:${COLORS[p.color] || COLORS.teal}">
-      <div class="name"><span>${esc(p.name)}</span>${p.pinned ? '<span class="pin" title="Pinned" aria-label="Pinned">📌</span>' : ''}</div>
-      ${p.description ? `<div class="desc">${esc(p.description)}</div>` : ''}
-      <div class="bar" title="${pct}% of planned work done" aria-label="${pct}% done"><i style="width:${pct}%"></i></div>
-      <div class="meta"><span>${open} open · ${p.done} done</span><span>${esc(ago(p.last_active))}</span></div>
-      <div class="tags">${tagCounts(p)}</div>
+    return `<a class="prow" href="#/p/${encodeURIComponent(p.id)}">
+      <span class="pc-name">${dotHtml(p)}<span class="nm">${esc(p.name)}</span></span>
+      <span class="pc-health"><span class="hp ${h.key}">${h.label}</span></span>
+      <span class="pc-prog">${splitBar(p)}<span class="pct">${pct}</span></span>
+      <span class="pc-num">${open}</span>
+      <span class="pc-num">${p.doing_col}</span>
+      <span class="pc-last">${esc(ago(p.last_active))}</span>
+      <span class="pc-meta">${open} open · ${p.doing_col} in progress · ${esc(ago(p.last_active))}</span>
     </a>`;
   }
+
+  const STATUS_WORD = { ideas: 'Ideas', planned: 'Planned', in_progress: 'In progress', done: 'Done' };
+  function activityHtml(a) {
+    const title = a.item_title || a.detail;
+    const q = t => `“${esc(t)}”`;
+    const where = a.project_name ? ` in ${esc(a.project_name)}` : (a.item_id ? ' in Inbox' : '');
+    let what, rest;
+    switch (a.action) {
+      case 'item_created': what = 'Added'; rest = `${q(title)}${a.project_name ? ` to ${esc(a.project_name)}` : ' to Inbox'}`; break;
+      case 'item_completed': what = 'Completed'; rest = q(title) + where; break;
+      case 'item_moved': { const to = (a.detail.split('→')[1] || '').trim(); what = 'Moved'; rest = `${q(title)} to ${esc(STATUS_WORD[to] || to)}`; break; }
+      case 'item_filed': what = 'Filed'; rest = `${q(title)} into ${esc(a.project_name || 'a project')}`; break;
+      case 'item_archived': what = 'Archived'; rest = q(title) + where; break;
+      case 'item_restored': what = 'Restored'; rest = q(title) + where; break;
+      case 'item_deleted': what = 'Deleted'; rest = q(a.detail) + where; break;
+      case 'project_created': what = 'Created project'; rest = esc(a.project_name || a.detail); break;
+      case 'project_archived': what = 'Archived project'; rest = esc(a.project_name || a.detail); break;
+      case 'project_restored': what = 'Restored project'; rest = esc(a.project_name || a.detail); break;
+      default: what = esc(a.action.replace(/_/g, ' ')); rest = esc(a.detail);
+    }
+    return `<li class="act"><span class="act-dot" aria-hidden="true"></span><div><span class="act-w">${what}</span> <span class="muted">${rest}</span><div class="act-t">${esc(ago(a.at))}</div></div></li>`;
+  }
+
+  function priorityHtml(i) {
+    const p = i.project_id ? projectById(i.project_id) : null;
+    return `<li class="pri-row" data-id="${esc(i.id)}">
+      <input type="checkbox" class="chk" aria-label="Mark ${esc(i.title)} done">
+      <div class="grow"><button type="button" class="pri-t">${esc(i.title)}</button>
+        <div class="pri-m">${dotHtml(p)}${esc(p ? p.name : 'Inbox')} · ${TYPE_LABEL[i.type]}${i.status === 'in_progress' ? ' · In progress' : ''}</div></div>
+    </li>`;
+  }
+
   function renderHome() {
     const active = S.projects.filter(p => !p.archived);
-    document.title = 'Projects';
+    const ov = S.ov || { totals: {}, priority: [], activity: [] };
+    const t = ov.totals;
+    const diff = (t.done_week || 0) - (t.done_prev_week || 0);
+    const today = new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+    document.title = 'Overview · Projects';
+    const kpi = (label, value, note, cls = '', href = '') => `<${href ? `a href="${href}"` : 'div'} class="kpi">
+        <div class="kpi-l">${label}</div><div class="kpi-v">${value}</div><div class="kpi-n ${cls}">${note}</div></${href ? 'a' : 'div'}>`;
     app.innerHTML = `
-      <div class="row"><h1 class="grow">Your projects</h1></div>
-      <form class="capture" id="capF" autocomplete="off">
-        <span aria-hidden="true" class="muted">⚡</span>
-        <input type="text" id="capIn" class="grow" placeholder="Capture an idea… it goes to your inbox" maxlength="200" aria-label="Quick capture to inbox">
-        <button class="btn sm pri" type="submit">Add</button>
-      </form>
-      ${S.inbox ? `<a class="inbox-bar" href="#/inbox"><span><strong>Inbox</strong> · ${S.inbox} item${S.inbox > 1 ? 's' : ''} to file into a project</span><span aria-hidden="true">→</span></a>` : ''}
-      ${active.length ? '' : `<div class="empty"><h2>Start your first project</h2><p>Projects hold your ideas, to-dos and features for one build.</p></div>`}
-      <div class="tiles">${active.map(tile).join('')}<button class="tile new" type="button" id="newProj"><span>+ New project</span></button></div>
-      ${!S.inbox ? `<p class="muted" style="margin-top:18px;font-size:13px"><a href="#/inbox">Inbox</a> is empty.</p>` : ''}
+      <div class="ov-head">
+        <div class="grow"><h1>Overview</h1><p class="sub">${esc(today)} · ${active.length} active project${active.length === 1 ? '' : 's'}</p></div>
+        <button class="btn" type="button" id="newProj">+ New project</button>
+        <button class="btn pri hide-sm" type="button" data-qa>+ Quick add <kbd>N</kbd></button>
+      </div>
+      <section class="kpis" aria-label="Summary">
+        ${kpi('Open items', t.open ?? 0, `across ${active.length} project${active.length === 1 ? '' : 's'}`)}
+        ${kpi('In progress', t.doing ?? 0, t.doing_high ? `${t.doing_high} marked high priority` : 'none marked high priority')}
+        ${kpi('Done, last 7 days', t.done_week ?? 0, diff > 0 ? `▲ ${diff} vs the week before` : diff < 0 ? `▼ ${-diff} vs the week before` : 'same as the week before', diff > 0 ? 'up' : diff < 0 ? 'down' : '')}
+        ${kpi('Inbox', S.inbox, S.inbox ? 'waiting to be filed' : 'all filed', S.inbox ? 'warn' : '', '#/inbox')}
+      </section>
+      <div class="ov-grid">
+        <section class="panel">
+          <div class="panel-h"><h2>Projects</h2>
+            <div class="legend" aria-hidden="true"><span><i class="s-ideas"></i>Ideas</span><span><i class="s-planned"></i>Planned</span><span><i class="s-doing"></i>In progress</span><span><i class="s-done"></i>Done</span></div></div>
+          ${active.length ? `<div class="ptable">
+            <div class="prow phead-row" aria-hidden="true"><span>Project</span><span>Health</span><span>Progress</span><span class="pc-num">Open</span><span class="pc-num">Doing</span><span class="pc-last">Last activity</span></div>
+            ${active.map(projectRow).join('')}
+          </div>` : `<div class="empty"><h2>Start your first project</h2><p>Projects hold your ideas, to-dos and features for one build.</p><button class="btn pri" type="button" data-newp>+ New project</button></div>`}
+        </section>
+        <div class="ov-side">
+          <section class="panel pad"><h2>High priority</h2>
+            ${ov.priority.length ? `<ul class="plist">${ov.priority.map(priorityHtml).join('')}</ul>` : '<p class="muted small">No high-priority items open.</p>'}
+          </section>
+          <section class="panel pad"><h2>Recent activity</h2>
+            ${ov.activity.length ? `<ul class="alist">${ov.activity.map(activityHtml).join('')}</ul>` : '<p class="muted small">Nothing yet.</p>'}
+          </section>
+        </div>
+      </div>
       <button class="fab" type="button" aria-label="Quick add" data-fab>+</button>`;
     $('#newProj').onclick = () => projectForm();
+    const np = $('[data-newp]'); if (np) np.onclick = () => projectForm();
+    $('[data-qa]').onclick = () => quickAdd();
     $('[data-fab]').onclick = () => quickAdd();
-    $('#capF').onsubmit = async e => {
-      e.preventDefault();
-      const inp = $('#capIn'); const title = inp.value.trim(); if (!title) { inp.focus(); return; }
-      inp.disabled = true;
-      try { await post('/api/items', { title, type: 'idea', project_id: null }); inp.value = ''; toast('Added to inbox'); S.inbox++; await loadProjects(); renderHome(); $('#capIn').focus(); }
-      catch (x) { fail(x); inp.disabled = false; }
-    };
+    $$('.pri-row').forEach(row => {
+      const id = row.dataset.id;
+      $('.pri-t', row).onclick = () => { S.items = ov.priority; openItem(id); };
+      $('.chk', row).onchange = async e => {
+        e.target.disabled = true;
+        try { await patch(`/api/items?id=${encodeURIComponent(id)}`, { status: 'done' }); toast('Marked done'); render(); }
+        catch (x) { e.target.checked = false; e.target.disabled = false; fail(x); }
+      };
+    });
+  }
+
+  // ---------------- sidebar ----------------
+  function updateSide() {
+    const r = route();
+    $$('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === r.name));
+    const c = $('#inboxCount'); c.hidden = !S.inbox; c.textContent = S.inbox;
+    const active = S.projects.filter(p => !p.archived);
+    $('#projNav').innerHTML = active.length
+      ? active.map(p => `<a href="#/p/${encodeURIComponent(p.id)}" class="${r.name === 'project' && r.id === p.id ? 'on' : ''}">${dotHtml(p)}<span>${esc(p.name)}</span></a>`).join('')
+      : '<p class="side-empty">No projects yet</p>';
+  }
+  function setDrawer(open) {
+    $('#side').classList.toggle('open', open);
+    $('#sideScrim').hidden = !open;
+    $('#navBtn').setAttribute('aria-expanded', String(open));
   }
 
   function renderArchived() {
@@ -685,17 +777,18 @@
   }
 
   // ---------------- global UI ----------------
-  const menuBtn = $('#menuBtn'), menu = $('#menu');
-  menuBtn.onclick = e => { e.stopPropagation(); menu.hidden = !menu.hidden; menuBtn.setAttribute('aria-expanded', String(!menu.hidden)); };
   document.addEventListener('click', e => {
     if (!e.target.closest('.menu-wrap')) $$('.menu').forEach(m => { m.hidden = true; });
   });
-  $$('[data-act]', menu).forEach(b => b.onclick = async () => {
-    menu.hidden = true;
-    if (b.dataset.act === 'archived') location.hash = '#/archived';
+  $$('[data-act]').forEach(b => b.onclick = async () => {
+    setDrawer(false);
     if (b.dataset.act === 'password') changePassword();
     if (b.dataset.act === 'signout') { try { await post('/api/logout'); } catch (e) {} location.hash = '#/'; location.reload(); }
   });
+  $('#navBtn').onclick = () => setDrawer(!$('#side').classList.contains('open'));
+  $('#sideScrim').onclick = () => setDrawer(false);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#side').classList.contains('open')) setDrawer(false); });
+  $('#quickBtnM').onclick = () => quickAdd();
   $('#quickBtn').onclick = () => quickAdd();
   document.addEventListener('keydown', e => {
     if (e.metaKey || e.ctrlKey || e.altKey || $('.scrim') || $('.auth')) return;
